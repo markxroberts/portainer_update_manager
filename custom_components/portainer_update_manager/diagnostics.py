@@ -46,6 +46,7 @@ async def async_get_config_entry_diagnostics(
                 else None
             ),
         },
+        "archived_preferences": dict(coordinator.pending_preferences),
         "updates": {
             key: {
                 "entity_id": item.entity_id,

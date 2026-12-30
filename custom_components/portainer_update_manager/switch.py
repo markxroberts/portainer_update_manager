@@ -52,6 +52,12 @@ async def async_setup_entry(
         ):
             continue
         key = registry_entry.unique_id[len(prefix) : -len(suffix)]
+        target = coordinator.legacy_targets.get(key)
+        if target in current_keys:
+            new_id = f"{prefix}{target}{suffix}"
+            if registry.async_get_entity_id(SWITCH_DOMAIN, DOMAIN, new_id) is None:
+                registry.async_update_entity(registry_entry.entity_id, new_unique_id=new_id)
+                continue
         if key not in current_keys:
             registry.async_remove(registry_entry.entity_id)
 
@@ -130,6 +136,7 @@ class AutomaticContainerUpdateSwitch(PortainerUpdateManagerEntity, SwitchEntity)
         if item is None:
             return {}
         return {
+            "previous_automatic_updates": self.coordinator.prior_preference(self._key),
             ATTR_SOURCE_ENTITY: item.entity_id,
             ATTR_INSTALLED_VERSION: item.installed_version,
             ATTR_LATEST_VERSION: item.latest_version,
