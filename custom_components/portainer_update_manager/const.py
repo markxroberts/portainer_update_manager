@@ -20,6 +20,8 @@ CONF_VERIFY_SSL = "verify_ssl"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_UPDATE_DELAY_HOURS = "update_delay_hours"
 CONF_WINDOW_START = "window_start"
+CONF_GROUP_NAMES = "staggered_containers"
+CONF_GROUP_CHECKS = "staggered_checks"
 CONF_WINDOW_END = "window_end"
 
 # Removed in config-entry version 4. Retained only so migration can clean old options.

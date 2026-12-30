@@ -38,6 +38,8 @@ from .api import (
     DockerEventBridgeClient,
 )
 from .const import (
+    CONF_GROUP_CHECKS,
+    CONF_GROUP_NAMES,
     CONF_PORTAINER_ENTRY_ID,
     CONF_SCAN_INTERVAL,
     CONF_UPDATE_DELAY_HOURS,
@@ -77,6 +79,7 @@ from .models import (
     CoordinatorData,
     ManagedContainerUpdate,
 )
+from .rollout import group_block, group_names, still_retired, window_date
 from .util import is_time_in_window, parse_time
 
 _LOGGER = logging.getLogger(__name__)
@@ -123,6 +126,9 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._bridge_stream_connected = False
         self.legacy_targets: dict[str, str] = {}
         self.pending_preferences: dict[str, bool] = {}
+        self._retired: set[str] = set()
+        self._last_group_window: str | None = None
+        self._group = group_names(config_entry.options.get(CONF_GROUP_NAMES, ""))
         self._missing_sources: dict[str, datetime] = {}
         self._stale_check_tasks: dict[str, asyncio.Task[None]] = {}
         self._destroyed_containers: set[str] = set()
@@ -131,6 +137,8 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
     async def _async_setup(self) -> None:
         """Load persistent policy state before the first refresh."""
         stored = await self._store.async_load() or {}
+        self._retired = set(stored.get("retired_sources", []))
+        self._last_group_window = stored.get("last_group_window")
         automatic_updates = stored.get("automatic_updates", {})
         self.pending_preferences = dict(stored.get("pending_preferences") or {})
         seen = stored.get("seen", {})
@@ -295,6 +303,13 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         updates: dict[str, ManagedContainerUpdate] = {}
         source_keys = {entry.unique_id for entry in source_entries}
+        removed = self._retired - source_keys
+        if removed and source_keys:
+            self._retired.difference_update(removed)
+            self._storage_dirty = True
+        group_reason = self._group_reason(
+            now_local, containers, bridge_connected and bridge_authoritative
+        )
         for registry_entry in source_entries:
             state = self.hass.states.get(registry_entry.entity_id)
 
@@ -305,6 +320,15 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
             )
 
+            if key in self._retired:
+                if still_retired(
+                    native_available=native_available,
+                    authoritative=bridge_connected and bridge_authoritative,
+                    present=name in containers,
+                ):
+                    continue
+                self._retired.remove(key)
+                self._storage_dirty = True
             source_missing = self._bridge_reports_container_missing(
                 key=key,
                 container_name=name,
@@ -315,7 +339,10 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 now_utc=now_utc,
             )
             if source_missing and self._source_missing_is_stale(key, now_utc):
+                self._retired.add(key)
+                self._storage_dirty = True
                 self._forget_policy_key(key)
+                self._clear_missing_source(key)
                 continue
 
             attributes = state.attributes if state is not None else {}
@@ -353,6 +380,8 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 in_window=in_window,
             )
 
+            if eligible and name in self._group and group_reason:
+                eligible, reason = False, group_reason
             updates[key] = ManagedContainerUpdate(
                 key=key,
                 entity_id=registry_entry.entity_id,
@@ -787,6 +816,27 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return False, REASON_OUTSIDE_WINDOW
         return True, REASON_READY
 
+    def _window(self, now):
+        options = self.config_entry.options
+        start = parse_time(options.get(CONF_WINDOW_START, DEFAULT_WINDOW_START))
+        end = parse_time(options.get(CONF_WINDOW_END, DEFAULT_WINDOW_END))
+        if not is_time_in_window(now.time(), start, end):
+            return None
+        return window_date(now, start, end)
+
+    def _group_reason(self, now, containers, authoritative):
+        if not self._group:
+            return None
+        window = self._window(now)
+        if not window:
+            return REASON_OUTSIDE_WINDOW
+        return group_block(
+            self._group, containers, authoritative,
+            (self.hass.states.is_state(entity, STATE_ON)
+             for entity in self.config_entry.options.get(CONF_GROUP_CHECKS, [])),
+            window, self._last_group_window,
+        )
+
     def _schedule_next_automatic_install(
         self, updates: dict[str, ManagedContainerUpdate]
     ) -> None:
@@ -794,7 +844,12 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         if self._install_task is not None and not self._install_task.done():
             return
 
-        candidate = next((item for item in updates.values() if item.eligible), None)
+        order = {name: i for i, name in enumerate(self._group)}
+        candidate = min(
+            (item for item in updates.values() if item.eligible),
+            key=lambda item: order.get(item.name, len(order)),
+            default=None,
+        )
         if candidate is None:
             return
 
@@ -812,6 +867,14 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Install an update through the native Portainer update entity."""
         if not self.automatic_updates_enabled(item.key):
             return
+        if item.name in self._group:
+            now = dt_util.now()
+            if not self.data or self._group_reason(
+                now, self.data.containers, self.data.bridge_connected
+            ):
+                return
+            # Reserve before service dispatch. A failure still consumes the window.
+            self._last_group_window = self._window(now)
         attempt_time = dt_util.utcnow()
         self._last_attempt[item.key] = {
             "time": attempt_time.isoformat(),
@@ -895,6 +958,8 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Persist policy and result state."""
         await self._store.async_save(
             {
+                "retired_sources": sorted(self._retired),
+                "last_group_window": self._last_group_window,
                 "pending_preferences": self.pending_preferences,
                 "automatic_updates": self._automatic_updates,
                 "seen": self._seen,

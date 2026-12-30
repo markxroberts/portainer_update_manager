@@ -26,6 +26,8 @@ from .const import (
     CONF_BRIDGE_TOKEN,
     CONF_BRIDGE_URL,
     CONF_PORTAINER_ENTRY_ID,
+    CONF_GROUP_CHECKS,
+    CONF_GROUP_NAMES,
     CONF_SCAN_INTERVAL,
     CONF_UPDATE_DELAY_HOURS,
     CONF_VERIFY_SSL,
@@ -79,6 +81,14 @@ def _settings_schema(values: dict[str, Any]) -> vol.Schema:
                 CONF_WINDOW_START,
                 default=values.get(CONF_WINDOW_START, DEFAULT_WINDOW_START),
             ): selector.TimeSelector(),
+            vol.Optional(
+                CONF_GROUP_NAMES, default=values.get(CONF_GROUP_NAMES, "")
+            ): selector.TextSelector(),
+            vol.Optional(
+                CONF_GROUP_CHECKS, default=values.get(CONF_GROUP_CHECKS, [])
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="binary_sensor", multiple=True)
+            ),
             vol.Required(
                 CONF_WINDOW_END,
                 default=values.get(CONF_WINDOW_END, DEFAULT_WINDOW_END),
@@ -292,6 +302,8 @@ def _bridge_from_input(values: dict[str, Any]) -> dict[str, Any]:
 
 def _options_from_input(values: dict[str, Any]) -> dict[str, Any]:
     return {
+        CONF_GROUP_NAMES: values.get(CONF_GROUP_NAMES, ""),
+        CONF_GROUP_CHECKS: values.get(CONF_GROUP_CHECKS, []),
         CONF_SCAN_INTERVAL: int(values[CONF_SCAN_INTERVAL]),
         CONF_UPDATE_DELAY_HOURS: int(values[CONF_UPDATE_DELAY_HOURS]),
         CONF_WINDOW_START: values[CONF_WINDOW_START],

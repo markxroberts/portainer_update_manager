@@ -24,6 +24,8 @@
           "scan_interval": "Policy and fallback snapshot interval",
           "update_delay_hours": "Delay after an update is first seen",
           "window_start": "Maintenance window start",
+          "staggered_containers": "Staggered containers",
+          "staggered_checks": "Required online sensors",
           "window_end": "Maintenance window end"
         },
         "data_description": {
@@ -33,6 +35,8 @@
           "scan_interval": "How often to evaluate update policy and refresh the bridge snapshot if no push event arrives.",
           "update_delay_hours": "Wait this many hours before an available update becomes eligible for automatic installation.",
           "window_start": "Start of the daily automatic-update window. Equal start and end times allow updates all day.",
+          "staggered_containers": "Comma-separated exact Docker names in preferred order. Allow one automatic attempt per window across this group. Requires one connected Docker bridge. Leave empty to disable grouping.",
+          "staggered_checks": "All selected binary sensors must be on before a grouped update. Individual automatic update switches still apply.",
           "window_end": "End of the daily automatic-update window. Windows may cross midnight."
         }
       },
@@ -62,12 +66,16 @@
           "scan_interval": "Policy and fallback snapshot interval",
           "update_delay_hours": "Delay after an update is first seen",
           "window_start": "Maintenance window start",
+          "staggered_containers": "Staggered containers",
+          "staggered_checks": "Required online sensors",
           "window_end": "Maintenance window end"
         },
         "data_description": {
           "scan_interval": "How often to evaluate update policy and refresh the bridge snapshot if no push event arrives.",
           "update_delay_hours": "Wait this many hours before an available update becomes eligible for automatic installation.",
           "window_start": "Start of the daily automatic-update window. Equal start and end times allow updates all day.",
+          "staggered_containers": "Comma-separated exact Docker names in preferred order. Allow one automatic attempt per window across this group. Requires one connected Docker bridge. Leave empty to disable grouping.",
+          "staggered_checks": "All selected binary sensors must be on before a grouped update. Individual automatic update switches still apply.",
           "window_end": "End of the daily automatic-update window. Windows may cross midnight."
         }
       }
