@@ -1,0 +1,37 @@
+name: Publish v0.5.4
+on:
+  push:
+    branches: ['publish/v0.5.4']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 16e832b9554653c6f1a1db07504998fd7476c6f4
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Release tested merge commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: >-
+            Match container updates to their Portainer environment and display readable switch names. Exclude the separate Portainer server update and retain current policies through short registry gaps. Review previous_automatic_updates and archived_preferences after upgrading. Remapped switches require explicit opt-in. Previously erased settings cannot be restored automatically.
+        run: |
+          set -eu
+          if gh release view v0.5.4 >/dev/null 2>&1; then exit 0; fi
+          gh release create v0.5.4 --target 16e832b9554653c6f1a1db07504998fd7476c6f4 --title "Portainer Update Manager 0.5.4" --notes "$NOTES"
