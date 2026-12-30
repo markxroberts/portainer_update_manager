@@ -1,4 +1,4 @@
-# Portainer Update Manager 0.5.4
+# Portainer Update Manager 0.6.0
 
 A standalone Home Assistant custom integration that connects to the separate [Docker Event Bridge](https://github.com/markxroberts/docker-event-bridge). Portainer remains responsible for container monitoring, control, update detection, and pull/recreate operations. This project adds immediate Docker lifecycle events and configurable automatic-update policy.
 
@@ -26,6 +26,31 @@ Native Home Assistant Portainer integration
 
 There is no MQTT, Docker2MQTT, DIUN, Watchtower, REST command, or Docker control endpoint in the bridge.
 
+
+## Changes in 0.6.0
+
+Confirmed stale sources stay hidden across integration reloads and HA restarts.
+The first upgrade from 0.5.4 can require one last 10-minute grace period.
+A returning native update or a live matching Docker container restores the
+switch with automatic updates off. Native registry entries are untouched.
+
+### One automatic attempt per maintenance window
+
+In Configure, optionally set **Staggered containers** to comma-separated exact
+Docker names in preferred order, for example
+`zigbee2mqttgarage,zigbee2mqttgarden,zigbee2mqtthouse,zigbee2mqttlights`.
+Select each bridge connection binary sensor under **Required online sensors**.
+Check names before enabling switches. Names outside the list follow the normal
+policy. Leave the names empty to keep the existing scheduling behaviour.
+
+All listed containers must be running on the same connected engine, with
+healthy status when supplied. All selected sensors must be on. Each individual
+switch, update delay and maintenance window still applies. The first eligible
+group member gets the slot. A failed attempt uses the slot too. The reservation
+is stored before installation and survives reloads. Overnight windows use the
+opening date. All-day windows reset at local midnight. This limit applies only
+to this manager's automatic installs. It cannot prevent manual installs or
+independent automations. Keep grouped images excluded from other updaters.
 
 ## Changes in 0.5.4
 
@@ -84,7 +109,7 @@ Replace:
 /config/custom_components/portainer_update_manager
 ```
 
-with the directory from the v0.5.4 component package, then restart Home Assistant.
+with the directory from the v0.6.0 component package, then restart Home Assistant.
 
 Existing bridge configuration and active automatic-update selections are retained. Old per-container event entities are removed during config-entry migration.
 
