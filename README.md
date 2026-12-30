@@ -1,4 +1,4 @@
-# Portainer Update Manager 0.5.3
+# Portainer Update Manager 0.5.4
 
 A standalone Home Assistant custom integration that connects to the separate [Docker Event Bridge](https://github.com/markxroberts/docker-event-bridge). Portainer remains responsible for container monitoring, control, update detection, and pull/recreate operations. This project adds immediate Docker lifecycle events and configurable automatic-update policy.
 
@@ -26,6 +26,23 @@ Native Home Assistant Portainer integration
 
 There is no MQTT, Docker2MQTT, DIUN, Watchtower, REST command, or Docker control endpoint in the bridge.
 
+
+## Changes in 0.5.4
+
+- Match container image updates using the Portainer environment subentry.
+  A single environment shows plain container names. Multiple environments show
+  the endpoint ID in parentheses. Existing entity IDs and custom names are retained
+  where possible. The separate Portainer server version has no policy switch.
+- Existing exact policies win. If a legacy switch maps to one environment and
+  no replacement exists, its registry entry is reused. Old preferences that are
+  still in storage appear in diagnostics under `archived_preferences`. Check
+  `previous_automatic_updates` on each switch and explicitly turn on the ones
+  you want. A changed key never inherits automatic installation permission.
+  Settings already erased by earlier versions need a backup or manual review.
+- Short registry gaps retain the policy and suspend installation. Docker events
+  match by ID so a late destroy cannot remove the replacement. Include `rename`
+  in custom bridge filters. This integration never deletes native Portainer entities
+  and cannot prevent separate HA automations from installing updates.
 
 ## Changes in 0.5.3
 
@@ -67,7 +84,7 @@ Replace:
 /config/custom_components/portainer_update_manager
 ```
 
-with the directory from the v0.5.3 component package, then restart Home Assistant.
+with the directory from the v0.5.4 component package, then restart Home Assistant.
 
 Existing bridge configuration and active automatic-update selections are retained. Old per-container event entities are removed during config-entry migration.
 
@@ -133,7 +150,7 @@ update
 Bridge 0.4.x remains current for this release. Its default subscription is:
 
 ```env
-DOCKER_EVENTS=create,destroy,die,health_status,oom,pause,start,stop,unpause,update
+DOCKER_EVENTS=create,destroy,die,health_status,oom,pause,rename,start,stop,unpause,update
 STATUS_INTERVAL_SECONDS=30
 ```
 

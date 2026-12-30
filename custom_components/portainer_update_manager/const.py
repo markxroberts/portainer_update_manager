@@ -77,6 +77,7 @@ STALE_CONTAINER_GRACE = timedelta(minutes=10)
 DOCKER_EVENT_TYPES: list[str] = [
     "create",
     "destroy",
+    "rename",
     "die",
     "health_healthy",
     "health_starting",

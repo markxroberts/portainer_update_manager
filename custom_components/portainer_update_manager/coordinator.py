@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import logging
 from typing import Any, override
@@ -12,7 +13,6 @@ from homeassistant.components.update import (
     ATTR_IN_PROGRESS,
     ATTR_INSTALLED_VERSION,
     ATTR_LATEST_VERSION,
-    ATTR_TITLE,
     DOMAIN as UPDATE_DOMAIN,
     SERVICE_INSTALL,
 )
@@ -69,6 +69,7 @@ from .const import (
     STORAGE_VERSION,
     STALE_CONTAINER_GRACE,
 )
+from .identity import apply_event, container_name, legacy_targets
 from .models import (
     BridgeContainer,
     BridgeEvent,
@@ -120,6 +121,8 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._storage_dirty = False
         self._bridge_reauth_started = False
         self._bridge_stream_connected = False
+        self.legacy_targets: dict[str, str] = {}
+        self.pending_preferences: dict[str, bool] = {}
         self._missing_sources: dict[str, datetime] = {}
         self._stale_check_tasks: dict[str, asyncio.Task[None]] = {}
         self._destroyed_containers: set[str] = set()
@@ -129,6 +132,7 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Load persistent policy state before the first refresh."""
         stored = await self._store.async_load() or {}
         automatic_updates = stored.get("automatic_updates", {})
+        self.pending_preferences = dict(stored.get("pending_preferences") or {})
         seen = stored.get("seen", {})
         last_attempt = stored.get("last_attempt", {})
         last_result = stored.get("last_result", {})
@@ -244,7 +248,31 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             if entry.domain == UPDATE_DOMAIN and entry.platform == PORTAINER_DOMAIN
         ]
 
-        bridge_authoritative = self._bridge_is_authoritative_for_sources(
+        subentries = getattr(self.portainer_entry, "subentries", {})
+        names = {}
+        labels = {}
+        for source in source_entries:
+            sub = subentries.get(getattr(source, "config_subentry_id", None))
+            endpoint = str(sub.unique_id) if sub and sub.unique_id is not None else None
+            if subentries and endpoint is None:
+                continue
+            name = container_name(source.unique_id, self.portainer_entry.entry_id, endpoint)
+            if name:
+                names[source.unique_id] = name
+                labels[source.unique_id] = (
+                    f"{name} ({endpoint})" if len(subentries) > 1 else name
+                )
+        if source_entries and not names and any(
+            e.unique_id.endswith("_container_image_update") for e in source_entries
+        ):
+            raise UpdateFailed("Cannot identify the Portainer environment for container updates")
+        source_entries = [e for e in source_entries if e.unique_id in names]
+        self.legacy_targets = legacy_targets(
+            self.portainer_entry.entry_id,
+            [sub.unique_id for sub in subentries.values()],
+            set(names),
+        )
+        bridge_authoritative = len(subentries) <= 1 and self._bridge_is_authoritative_for_sources(
             source_entries, device_registry
         )
 
@@ -271,14 +299,7 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             state = self.hass.states.get(registry_entry.entity_id)
 
             key = registry_entry.unique_id
-            source_device = (
-                device_registry.async_get(registry_entry.device_id)
-                if registry_entry.device_id is not None
-                else None
-            )
-            name = self._portainer_container_name(
-                registry_entry, state, source_device
-            )
+            name = names[key]
             native_available = (
                 state is not None
                 and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
@@ -335,7 +356,7 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             updates[key] = ManagedContainerUpdate(
                 key=key,
                 entity_id=registry_entry.entity_id,
-                name=name,
+                name=labels[key],
                 device_id=registry_entry.device_id,
                 available=available,
                 installed_version=(
@@ -356,13 +377,25 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
                 last_result=self._last_result.get(key),
             )
 
-        # If the native Portainer entity itself has been deleted, its policy state
-        # can be removed immediately. A temporary container recreation does not
-        # remove that registry entry and is handled by the grace period above.
-        for orphaned_key in set(self._automatic_updates) - source_keys:
-            self._forget_policy_key(orphaned_key)
-        for orphaned_key in set(self._missing_sources) - source_keys:
-            self._clear_missing_source(orphaned_key)
+        # Keep exact policies through short registry gaps. An unlinked opt-in
+        # is archived for manual review, never applied to another environment.
+        previous = self.data.updates if self.data else {}
+        tracked = set(previous) | set(self._automatic_updates) | set(self._missing_sources)
+        for orphan in tracked - source_keys:
+            if orphan not in self._missing_sources:
+                self._missing_sources[orphan] = now_utc
+                self._schedule_stale_check(orphan)
+            if orphan in self.legacy_targets or self._source_missing_is_stale(orphan, now_utc):
+                if orphan in self._automatic_updates:
+                    self.pending_preferences[orphan] = self._automatic_updates[orphan]
+                self._forget_policy_key(orphan)
+                self._clear_missing_source(orphan)
+            elif orphan in previous:
+                updates[orphan] = replace(
+                    previous[orphan], available=False, eligible=False,
+                    automatic_updates=self._automatic_updates.get(orphan, False),
+                    policy_reason=REASON_SOURCE_UNAVAILABLE, update_available=False,
+                )
 
         if self._storage_dirty:
             await self._async_save()
@@ -379,36 +412,16 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._schedule_next_automatic_install(data.updates)
         return data
 
-    def _portainer_container_name(
-        self,
-        registry_entry: er.RegistryEntry,
-        state: Any,
-        source_device: dr.DeviceEntry | None,
-    ) -> str:
-        """Return the container name represented by a Portainer update entity.
-
-        Portainer's public entity unique ID is stable and is built from the
-        Portainer config-entry ID, container name and ``container_image_update``.
-        Prefer that over the state/friendly name so matching is unaffected by
-        user renames, translations or a temporarily absent state object.
-        """
-        prefix = f"{self.portainer_entry.entry_id}_"
-        suffix = "_container_image_update"
-        unique_id = registry_entry.unique_id
-        if unique_id.startswith(prefix) and unique_id.endswith(suffix):
-            name = unique_id[len(prefix) : -len(suffix)]
-            if name:
-                return name
-
-        if state is not None:
-            title = state.attributes.get(ATTR_TITLE)
-            if title:
-                return str(title)
-        if source_device is not None and source_device.name:
-            return str(source_device.name)
-        if state is not None and state.name:
-            return str(state.name)
-        return str(registry_entry.original_name or registry_entry.entity_id)
+    def prior_preference(self, key: str) -> bool | None:
+        """Expose archived settings without granting automatic update permission."""
+        if key in self._automatic_updates:
+            return None
+        if key in self.pending_preferences:
+            return self.pending_preferences[key]
+        for old, target in self.legacy_targets.items():
+            if key == target:
+                return self.pending_preferences.get(old)
+        return None
 
     @staticmethod
     def _bridge_is_authoritative_for_sources(
@@ -619,16 +632,8 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
             return
         previous = self.data
         containers = dict(previous.containers) if previous else {}
-        old_name = event.attributes.get("oldName", "").lstrip("/")
-        if old_name and old_name != event.container_name:
-            containers.pop(old_name, None)
-            self._destroyed_containers.discard(old_name)
-        if event.action == "destroy":
-            containers.pop(event.container_name, None)
-            self._destroyed_containers.add(event.container_name)
-        elif event.container is not None:
-            containers[event.container.name] = event.container
-            self._destroyed_containers.discard(event.container.name)
+        self._destroyed_containers.update(apply_event(containers, event))
+        self._destroyed_containers.difference_update(containers)
 
         data = await self._async_build_data(
             containers=containers,
@@ -805,6 +810,8 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     async def _async_install(self, item: ManagedContainerUpdate) -> None:
         """Install an update through the native Portainer update entity."""
+        if not self.automatic_updates_enabled(item.key):
+            return
         attempt_time = dt_util.utcnow()
         self._last_attempt[item.key] = {
             "time": attempt_time.isoformat(),
@@ -872,6 +879,10 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
     async def async_set_automatic_updates(self, key: str, enabled: bool) -> None:
         """Enable or disable automatic updates for one container."""
+        self.pending_preferences.pop(key, None)
+        for old, target in self.legacy_targets.items():
+            if target == key:
+                self.pending_preferences.pop(old, None)
         self._automatic_updates[key] = enabled
         await self._async_save()
         await self.async_request_refresh()
@@ -884,6 +895,7 @@ class PortainerUpdateCoordinator(DataUpdateCoordinator[CoordinatorData]):
         """Persist policy and result state."""
         await self._store.async_save(
             {
+                "pending_preferences": self.pending_preferences,
                 "automatic_updates": self._automatic_updates,
                 "seen": self._seen,
                 "last_attempt": self._last_attempt,
